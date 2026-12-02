@@ -15,6 +15,11 @@ The whole app is a Laravel for Rust app. Use the framework's own APIs wherever t
 - **Reverb and broadcasting:** don't use these for room traffic. Reverb is a dev-only Pusher server that already handles fan-out, presence and reconnection, which are the things these milestones are meant to build by hand.
 - **Middleware, tracing, persistence:** tower layers work as Laravel middleware. Use the framework's tracing (OpenTelemetry export) and its Postgres models for anything persisted.
 
+## Plan Mode
+
+- Make the plan extremely concise. Sacrifice grammar for the sake of concision.
+- At the end of each plan, give me a list of unresolved questions to answer, if any.
+
 ## Agent skills
 
 ### Issue tracker

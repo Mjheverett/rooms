@@ -13,6 +13,13 @@ pub async fn show(Params(room): Params<Ulid>, session: Session, rooms: Inject<Ro
     if !rooms.holds_place(room, &guest) {
         return redirect!(joins::create).into_response();
     }
+    let Some(lifetime_left) = rooms.lifetime_left(room) else {
+        return redirect!(joins::create).into_response();
+    };
 
-    inertia::render("Rooms/Show", props! { room, guest }).into_response()
+    inertia::render(
+        "Rooms/Show",
+        props! { room, guest, lifetime_left => lifetime_left.as_secs() },
+    )
+    .into_response()
 }

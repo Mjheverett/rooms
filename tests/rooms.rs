@@ -52,14 +52,15 @@ async fn a_room_socket_needs_a_place_in_that_room() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_member_who_leaves_frees_their_place() {
-    let cluster = Cluster::start_with(1, &[("ROOM_CAPACITY", "1")]).await;
+    let cluster = Cluster::start_with(1, &[("ROOM_CAPACITY", "2")]).await;
     let ana = cluster.node(0).guest("Ana").await.join().await;
+    let _bo = cluster.node(0).guest("Bo").await.join().await;
     let room = ana.room.clone();
 
     ana.leave().await;
-    let bo = cluster.node(0).guest("Bo").await.join().await;
+    let cy = cluster.node(0).guest("Cy").await.join().await;
 
-    assert_eq!(bo.room, room);
+    assert_eq!(cy.room, room);
 }
 
 #[tokio::test(flavor = "multi_thread")]

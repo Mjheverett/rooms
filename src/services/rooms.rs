@@ -1,16 +1,21 @@
 use std::collections::{HashMap, HashSet};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use laravel::str::{self, Ulid};
 use serde::{Deserialize, Serialize};
 use tokio::sync::{broadcast, oneshot};
+use tokio::task::AbortHandle;
+use tokio::time::Instant;
 
+use crate::config::rooms::RoomSettings;
 use crate::support::guest::Guest;
 
 /// The Rooms open on this node and the Guests holding places in them.
 pub struct Rooms {
     capacity: usize,
-    state: Mutex<State>,
+    lifetime: Duration,
+    state: Arc<Mutex<State>>,
 }
 
 #[derive(Default)]
@@ -23,6 +28,8 @@ struct State {
 struct Room {
     members: HashSet<Ulid>,
     frames: broadcast::Sender<ServerFrame>,
+    closes_at: Instant,
+    lifetime_timer: Option<AbortHandle>,
 }
 
 struct Place {
@@ -42,6 +49,7 @@ pub struct Connection {
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ServerFrame {
     Message { from: Guest, body: String },
+    RoomClosed,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -51,10 +59,11 @@ pub enum ClientFrame {
 }
 
 impl Rooms {
-    pub fn new(capacity: usize) -> Self {
+    pub fn new(settings: &RoomSettings) -> Self {
         Self {
-            capacity,
-            state: Mutex::default(),
+            capacity: settings.capacity,
+            lifetime: *settings.lifetime,
+            state: Arc::default(),
         }
     }
 
@@ -62,17 +71,20 @@ impl Rooms {
         let mut state = self.state.lock().unwrap();
         state.leave(&guest.id);
 
-        let room = state
-            .rooms
-            .iter()
-            .find(|(_, room)| room.members.len() < self.capacity)
-            .map(|(id, _)| *id)
-            .unwrap_or_else(|| state.open());
+        let room = self
+            .best_room_for_joining(&state)
+            .unwrap_or_else(|| self.open(&mut state));
 
         state.rooms.get_mut(&room).unwrap().members.insert(guest.id);
         state.places_by_guest.insert(guest.id, Place { room, connection: None });
 
         room
+    }
+
+    pub fn lifetime_left(&self, room: Ulid) -> Option<Duration> {
+        let state = self.state.lock().unwrap();
+
+        state.rooms.get(&room).map(|room| room.lifetime_left(Instant::now()))
     }
 
     pub fn holds_place(&self, room: Ulid, guest: &Guest) -> bool {
@@ -108,21 +120,61 @@ impl Rooms {
             state.leave(&guest.id);
         }
     }
-}
 
-impl State {
-    fn open(&mut self) -> Ulid {
+    fn best_room_for_joining(&self, state: &State) -> Option<Ulid> {
+        let now = Instant::now();
+
+        state
+            .rooms
+            .iter()
+            .filter(|(_, room)| room.members.len() < self.capacity)
+            .filter(|(_, room)| room.lifetime_left(now) >= self.lifetime / 2)
+            .max_by_key(|(_, room)| room.closes_at)
+            .map(|(id, _)| *id)
+    }
+
+    fn open(&self, state: &mut State) -> Ulid {
         let id = str::ulid();
         let (frames, _) = broadcast::channel(256);
-        self.rooms.insert(
+        let closes_at = Instant::now() + self.lifetime;
+        state.rooms.insert(
             id,
             Room {
                 members: HashSet::new(),
                 frames,
+                closes_at,
+                lifetime_timer: None,
             },
         );
 
+        let shared = Arc::clone(&self.state);
+        let timer = tokio::spawn(async move {
+            tokio::time::sleep_until(closes_at).await;
+            shared.lock().unwrap().close(id);
+        });
+        state.rooms.get_mut(&id).unwrap().lifetime_timer = Some(timer.abort_handle());
+
         id
+    }
+}
+
+impl State {
+    /// Tells any remaining Members first, then forgets the Room so it can never reopen.
+    fn close(&mut self, id: Ulid) {
+        let Some(room) = self.rooms.remove(&id) else {
+            return;
+        };
+        if let Some(timer) = room.lifetime_timer {
+            timer.abort();
+        }
+        if room.members.is_empty() {
+            return;
+        }
+
+        room.frames.send(ServerFrame::RoomClosed).ok();
+        for member in &room.members {
+            self.places_by_guest.remove(member);
+        }
     }
 
     fn place_in(&mut self, room: Ulid, guest: &Guest) -> Option<&mut Place> {
@@ -135,8 +187,18 @@ impl State {
         let Some(place) = self.places_by_guest.remove(guest) else {
             return;
         };
-        if let Some(room) = self.rooms.get_mut(&place.room) {
-            room.members.remove(guest);
+        let Some(room) = self.rooms.get_mut(&place.room) else {
+            return;
+        };
+        room.members.remove(guest);
+        if room.members.is_empty() {
+            self.close(place.room);
         }
+    }
+}
+
+impl Room {
+    fn lifetime_left(&self, now: Instant) -> Duration {
+        self.closes_at.saturating_duration_since(now)
     }
 }

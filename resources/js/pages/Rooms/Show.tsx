@@ -1,4 +1,4 @@
-import { Link } from '@inertiajs/react';
+import { Link, router } from '@inertiajs/react';
 import { type FormEvent, useEffect, useState, useSyncExternalStore } from 'react';
 
 import { type Guest, forgetRoomSocket, roomSocket } from '../../rooms/socket';
@@ -6,12 +6,14 @@ import { type Guest, forgetRoomSocket, roomSocket } from '../../rooms/socket';
 interface Props {
     room: string;
     guest: Guest;
+    lifetime_left: number;
 }
 
-export default function Show({ room, guest }: Props) {
+export default function Show({ room, guest, lifetime_left }: Props) {
     const socket = roomSocket(room);
     const { status, messages } = useSyncExternalStore(socket.subscribe, socket.snapshot, socket.snapshot);
     const [draft, setDraft] = useState('');
+    const secondsLeft = useCountdown(lifetime_left);
 
     useEffect(() => {
         const release = socket.hold();
@@ -23,6 +25,10 @@ export default function Show({ room, guest }: Props) {
             release();
         };
     }, [socket, room]);
+
+    useEffect(() => {
+        if (status === 'room_closed') router.visit('/');
+    }, [status]);
 
     function send(event: FormEvent) {
         event.preventDefault();
@@ -37,7 +43,7 @@ export default function Show({ room, guest }: Props) {
                 <header className="flex items-center justify-between">
                     <h1 className="text-xl font-semibold">Room</h1>
                     <span className="text-sm text-[#706f6c]">
-                        {guest.name} · {status}
+                        {guest.name} · {status} · {formatSeconds(secondsLeft)} left
                     </span>
                 </header>
 
@@ -75,4 +81,22 @@ export default function Show({ room, guest }: Props) {
             </main>
         </div>
     );
+}
+
+function useCountdown(seconds: number): number {
+    const [left, setLeft] = useState(seconds);
+
+    useEffect(() => {
+        const endsAt = Date.now() + seconds * 1000;
+        setLeft(seconds);
+        const tick = setInterval(() => setLeft(Math.max(0, Math.round((endsAt - Date.now()) / 1000))), 1000);
+        return () => clearInterval(tick);
+    }, [seconds]);
+
+    return left;
+}
+
+function formatSeconds(seconds: number): string {
+    const minutes = Math.floor(seconds / 60);
+    return `${minutes}:${String(seconds % 60).padStart(2, '0')}`;
 }

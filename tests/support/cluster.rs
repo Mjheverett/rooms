@@ -219,16 +219,24 @@ impl Member {
         assert!(next.is_err(), "expected silence, got {next:?}");
     }
 
-    pub async fn expect_closed(&mut self) {
+    /// Waits for the server to close the socket, returning the types of the frames that came first.
+    pub async fn expect_closed(&mut self) -> Vec<String> {
         tokio::time::timeout(WAIT, async {
+            let mut kinds = Vec::new();
             while let Some(Ok(frame)) = self.socket.next().await {
-                if let Frame::Close(_) = frame {
-                    return;
+                match frame {
+                    Frame::Text(text) => {
+                        let frame: Value = serde_json::from_str(&text).expect("frames are JSON");
+                        kinds.push(frame["type"].as_str().unwrap_or_default().to_owned());
+                    }
+                    Frame::Close(_) => return kinds,
+                    _ => {}
                 }
             }
+            kinds
         })
         .await
-        .expect("the server closes the socket");
+        .expect("the server closes the socket")
     }
 
     /// Closes the socket and waits for the server to finish with it.

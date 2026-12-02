@@ -8,9 +8,9 @@ export interface Message {
     body: string;
 }
 
-export type ServerFrame = { type: 'message' } & Message;
+export type ServerFrame = ({ type: 'message' } & Message) | { type: 'room_closed' };
 
-export type Status = 'connecting' | 'open' | 'closed';
+export type Status = 'connecting' | 'open' | 'closed' | 'room_closed';
 
 export interface RoomState {
     status: Status;
@@ -52,7 +52,7 @@ export class RoomSocket {
         socket.addEventListener('open', () => this.update({ status: 'open' }));
         socket.addEventListener('close', () => {
             if (this.socket === socket) this.socket = null;
-            this.update({ status: 'closed' });
+            if (this.state.status !== 'room_closed') this.update({ status: 'closed' });
         });
         socket.addEventListener('message', (event) => this.receive(JSON.parse(event.data) as ServerFrame));
         this.socket = socket;
@@ -77,6 +77,8 @@ export class RoomSocket {
     private receive(frame: ServerFrame): void {
         if (frame.type === 'message') {
             this.update({ messages: [...this.state.messages, { from: frame.from, body: frame.body }] });
+        } else if (frame.type === 'room_closed') {
+            this.update({ status: 'room_closed' });
         }
     }
 

@@ -40,11 +40,15 @@ async fn relay(
 
     loop {
         tokio::select! {
-            _ = &mut connection.ended => return,
+            // Room frames first, so `room_closed` is delivered before the ended signal from closing...
+            biased;
             frame = room.recv() => match frame {
                 Ok(frame) => {
                     let text = serde_json::to_string(&frame).expect("frames serialize");
                     if outgoing.send(Message::text(text)).await.is_err() {
+                        return;
+                    }
+                    if matches!(frame, ServerFrame::RoomClosed) {
                         return;
                     }
                 }
@@ -52,6 +56,7 @@ async fn relay(
                 Err(RecvError::Lagged(_)) => {}
                 Err(RecvError::Closed) => return,
             },
+            _ = &mut connection.ended => return,
             message = incoming.next() => match message {
                 Some(Ok(Message::Text(text))) => {
                     if let Ok(ClientFrame::Message { body }) = serde_json::from_str(&text) {

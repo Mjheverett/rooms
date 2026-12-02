@@ -40,7 +40,8 @@ async fn joining_lands_the_guest_on_their_room(app: Application) {
         .assert_inertia()
         .component("Rooms/Show")
         .equals("guest.name", "Ana")
-        .has("room");
+        .has("room")
+        .satisfies("lifetime_left", |seconds: u64| (595..=600).contains(&seconds));
 }
 
 #[laravel::test]

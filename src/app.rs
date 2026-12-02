@@ -22,7 +22,7 @@ pub fn configure() -> ApplicationBuilder {
                 .health("/up");
         })
         .with_services(|app| {
-            app.singleton(async |app| Ok(Rooms::new(app.config().section::<RoomSettings>().capacity)));
+            app.singleton(async |app| Ok(Rooms::new(app.config().section::<RoomSettings>())));
         })
         .with_middleware(|middleware, _| {
             middleware.web(|web| {

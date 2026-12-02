@@ -11,12 +11,12 @@ pub async fn create(session: Session) -> Page {
     inertia::render("Join", props! { guest })
 }
 
-pub async fn store(session: Session, rooms: Inject<Rooms>) -> Redirect {
+pub async fn store(session: Session, rooms: Inject<Rooms>) -> laravel::Result<Redirect> {
     let Some(guest) = session.get::<Guest>(Guest::SESSION_KEY) else {
-        return redirect!(create);
+        return Ok(redirect!(create));
     };
 
-    let room = rooms.place(&guest);
+    let room = rooms.place(&guest).await?;
 
-    redirect!(rooms::show, room)
+    Ok(redirect!(rooms::show, room))
 }

@@ -1,0 +1,70 @@
+-- Shared by every Rooms script. ARGV[1] is always the key prefix.
+local prefix = ARGV[1]
+
+local function now_ms()
+    local time = redis.call('TIME')
+    return tonumber(time[1]) * 1000 + math.floor(tonumber(time[2]) / 1000)
+end
+
+local function open_rooms()
+    return prefix .. 'open'
+end
+
+local function members_of(room)
+    return prefix .. 'room:' .. room .. ':members'
+end
+
+local function place_of(guest)
+    return prefix .. 'guest:' .. guest
+end
+
+local function connection_of(guest)
+    return prefix .. 'guest:' .. guest .. ':connection'
+end
+
+-- Only the first call for a Room removes it from the open set, so a Room closes exactly once.
+local function close(room)
+    if redis.call('ZREM', open_rooms(), room) == 0 then
+        return 0
+    end
+    for _, guest in ipairs(redis.call('SMEMBERS', members_of(room))) do
+        redis.call('DEL', place_of(guest), connection_of(guest))
+    end
+    redis.call('DEL', members_of(room))
+    return 1
+end
+
+local function leave(guest)
+    local room = redis.call('GET', place_of(guest))
+    if not room then
+        return
+    end
+    redis.call('DEL', place_of(guest), connection_of(guest))
+    redis.call('SREM', members_of(room), guest)
+    if redis.call('SCARD', members_of(room)) == 0 then
+        close(room)
+    end
+end
+
+local function holds_place(guest, room)
+    return redis.call('GET', place_of(guest)) == room
+end
+
+local function lifetime_left(room)
+    local closes_at = redis.call('ZSCORE', open_rooms(), room)
+    if not closes_at then
+        return nil
+    end
+    return math.max(0, tonumber(closes_at) - now_ms())
+end
+
+-- Nothing about a Room outlives its Lifetime, even if no node is left to close it.
+local function keep_until_room_closes(key, room)
+    local closes_at = redis.call('ZSCORE', open_rooms(), room)
+    redis.call('PEXPIREAT', key, closes_at)
+    if redis.call('PTTL', open_rooms()) < 0 then
+        redis.call('PEXPIREAT', open_rooms(), closes_at)
+    else
+        redis.call('PEXPIREAT', open_rooms(), closes_at, 'GT')
+    end
+end

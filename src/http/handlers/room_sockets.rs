@@ -1,6 +1,7 @@
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use futures_util::stream::{SplitSink, SplitStream};
 use futures_util::{SinkExt, StreamExt};
+use laravel::context::Context;
 use laravel::prelude::*;
 use laravel::str::Ulid;
 use tokio::sync::broadcast::error::RecvError;
@@ -13,21 +14,28 @@ pub async fn show(
     session: Session,
     rooms: Inject<Rooms>,
     upgrade: WebSocketUpgrade,
-) -> Response {
+) -> laravel::Result<Response> {
     let Some(guest) = session.get::<Guest>(Guest::SESSION_KEY) else {
-        return laravel::abort(401).into_response();
+        return Ok(laravel::abort(401).into_response());
     };
-    let Some(mut connection) = rooms.connect(room, &guest) else {
-        return laravel::abort(403).into_response();
+    let Some(mut connection) = rooms.connect(room, &guest).await? else {
+        return Ok(laravel::abort(403).into_response());
     };
 
-    Response::from_http(upgrade.on_upgrade(move |socket| async move {
-        let (mut outgoing, mut incoming) = socket.split();
-        relay(&mut outgoing, &mut incoming, &guest, &mut connection).await;
-        // Leave before the socket drops, so a client that sees the close finds its place already free...
-        rooms.leave(&connection, &guest);
-        outgoing.send(Message::Close(None)).await.ok();
-    }))
+    // axum runs the socket on a task of its own, outside the request, so carry the app's context in...
+    let context = Context::current().expect("handlers run inside the application");
+
+    Ok(Response::from_http(upgrade.on_upgrade(move |socket| {
+        context.scope(async move {
+            let (mut outgoing, mut incoming) = socket.split();
+            relay(&mut outgoing, &mut incoming, &guest, &mut connection).await;
+            // Leave before the socket drops, so a client that sees the close finds its place already free...
+            if let Err(error) = rooms.leave(&connection).await {
+                tracing::warn!(%room, %error, "Couldn't free a place in Redis");
+            }
+            outgoing.send(Message::Close(None)).await.ok();
+        })
+    })))
 }
 
 async fn relay(
@@ -36,13 +44,11 @@ async fn relay(
     guest: &Guest,
     connection: &mut Connection,
 ) {
-    let mut room = connection.frames.subscribe();
-
     loop {
         tokio::select! {
             // Room frames first, so `room_closed` is delivered before the ended signal from closing...
             biased;
-            frame = room.recv() => match frame {
+            frame = connection.received.recv() => match frame {
                 Ok(frame) => {
                     let text = serde_json::to_string(&frame).expect("frames serialize");
                     if outgoing.send(Message::text(text)).await.is_err() {

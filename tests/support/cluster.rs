@@ -12,6 +12,7 @@ use tokio_tungstenite::tungstenite::{Error, Message as Frame};
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
 
 const WAIT: Duration = Duration::from_secs(5);
+const APP_KEY: &str = "base64:cm9vbXMtY2x1c3Rlci10ZXN0LWtleS0zMi1ieXRlcyE=";
 
 /// Real app nodes served on random ports, driven the way browsers drive them.
 pub struct Cluster {
@@ -39,10 +40,19 @@ impl Cluster {
         Self::start_with(nodes, &[]).await
     }
 
+    /// A cluster's nodes share one key prefix, and one `APP_KEY` so any node reads any session.
     pub async fn start_with(nodes: usize, envs: &[(&str, &str)]) -> Self {
+        let prefix = format!("test:{}:", laravel::str::ulid());
+        let mut shared = vec![
+            ("ROOMS_REDIS_PREFIX", prefix.as_str()),
+            ("APP_KEY", APP_KEY),
+            ("SESSION_DRIVER", "cookie"),
+        ];
+        shared.extend_from_slice(envs);
+
         let mut started = Vec::with_capacity(nodes);
         for _ in 0..nodes {
-            started.push(Node::start(envs).await);
+            started.push(Node::start(&shared).await);
         }
 
         Self { nodes: started }
@@ -105,6 +115,15 @@ impl Node {
 }
 
 impl Guest {
+    /// The same browser, sending its requests to another node.
+    pub fn via(&self, node: &Node) -> Guest {
+        Guest {
+            base: format!("http://{}", node.address),
+            http: self.http.clone(),
+            cookies: self.cookies.clone(),
+        }
+    }
+
     pub async fn join(&self) -> Member {
         let response = self.post("/joins", &[]).await;
         let room = response

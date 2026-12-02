@@ -7,20 +7,25 @@ pub fn create() -> Application {
 }
 
 pub fn configure() -> ApplicationBuilder {
-    crate::configure().for_testing(env!("CARGO_MANIFEST_DIR")).with_envs([
-        ("APP_ENV", "testing"),
-        ("APP_DEBUG", "true"),
-        ("BCRYPT_ROUNDS", "4"),
-        ("BROADCAST_CONNECTION", "discard"),
-        ("CACHE_STORE", "memory"),
-        ("FEATURE_STORE", "memory"),
-        ("INERTIA_SSR", "false"),
-        ("MAIL_MAILER", "log"),
-        ("OTEL_SDK_DISABLED", "true"),
-        ("QUEUE_CONNECTION", "sync"),
-        ("SEARCH_ENGINE", "database"),
-        ("SESSION_DRIVER", "memory"),
-        ("SMS_SENDER", "log"),
-        ("WORKFLOW_STORE", "memory"),
-    ])
+    crate::configure()
+        .for_testing(env!("CARGO_MANIFEST_DIR"))
+        .with_envs([
+            ("APP_ENV", "testing"),
+            ("APP_DEBUG", "true"),
+            ("BCRYPT_ROUNDS", "4"),
+            ("BROADCAST_CONNECTION", "discard"),
+            ("CACHE_STORE", "memory"),
+            ("FEATURE_STORE", "memory"),
+            ("INERTIA_SSR", "false"),
+            ("MAIL_MAILER", "log"),
+            ("OTEL_SDK_DISABLED", "true"),
+            ("QUEUE_CONNECTION", "sync"),
+            ("REDIS_DB", "15"),
+            ("SEARCH_ENGINE", "database"),
+            ("SESSION_DRIVER", "memory"),
+            ("SMS_SENDER", "log"),
+            ("WORKFLOW_STORE", "memory"),
+        ])
+        // Each test's Rooms get their own keys, so tests running in parallel never share a Room...
+        .with_env("ROOMS_REDIS_PREFIX", format!("test:{}:", laravel::str::ulid()))
 }

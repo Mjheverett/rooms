@@ -23,6 +23,8 @@ Room sockets are hand-written axum WebSocket handlers inside the Laravel app. Th
 
 ## Development
 
+Needs Redis on `127.0.0.1:6379` (for example `brew install redis && brew services start redis`). Tests use Redis database 15.
+
 - Tests: `cargo test`
 - Lint: `cargo clippy --all-targets`
 - Frontend typecheck: `npm run types:check`

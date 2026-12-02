@@ -1,34 +1,33 @@
-<p align="center"><a href="https://laravel.com" target="_blank"><img src="https://raw.githubusercontent.com/laravel/art/master/logo-lockup/5%20SVG/2%20CMYK/1%20Full%20Color/laravel-logolockup-cmyk-red.svg" width="400" alt="Laravel Logo"></a></p>
+# Rooms
 
-## About Laravel
+Live multiplayer rooms over WebSockets. Users join a room, see who else is there, and exchange messages or game actions in real time.
 
-Laravel for Rust is a full-stack web framework built for ambitious applications. We believe building software should be a productive, rewarding experience from day one. Laravel gives you everything you need out of the box by handling the foundational pieces of modern web development, such as:
+The room feature is deliberately simple. The point is to run three or more server instances behind a load balancer and have them share state through Redis, instead of one process holding every connection in memory.
 
-- [Simple, fast routing engine](https://laravel.com/rust/docs/routing).
-- Modern frontends in React or Vue with [Inertia](https://laravel.com/rust/docs/inertia).
-- Expressive [request validation](https://laravel.com/rust/docs/validation).
-- Multiple back-ends for [session](https://laravel.com/rust/docs/session) and [cache](https://laravel.com/rust/docs/cache) storage.
-- Expressive, intuitive [database ORM](https://laravel.com/rust/docs/models).
-- Database agnostic [schema migrations](https://laravel.com/rust/docs/migrations).
-- [Robust background job processing](https://laravel.com/rust/docs/queues).
-- [Concurrent task management](https://laravel.com/rust/docs/tasks).
-- [Durable, fault-tolerant workflows](https://laravel.com/rust/docs/workflows).
-- [Real-time event broadcasting](https://laravel.com/rust/docs/broadcasting).
+## What it covers
 
-Laravel is accessible, powerful, and provides tools required for large, robust applications.
+- Cross-node messaging with Redis Pub/Sub, then Redis Streams for replay on reconnect
+- Presence across nodes using TTL keys and heartbeats, including when a node crashes
+- Backpressure for slow clients, using bounded per-connection channels
+- Rate limiting that holds across nodes, using a Redis Lua script wrapped as a tower layer
+- Graceful shutdown that drains connections without dropping messages
+- A Rust load-test client (10k+ connections) and metrics, with nodes killed mid-test
 
-## Learning Laravel
+See [TODO.md](TODO.md) for the milestones.
 
-Laravel for Rust has extensive and thorough [documentation](https://laravel.com/rust/docs), making it a breeze to get started with the framework. If you're new to Laravel for Rust, start with the [installation guide](https://laravel.com/rust/docs/installation).
+## Stack
 
-## Code of Conduct
+A [Laravel for Rust](https://laravel.com/rust/docs) app, which is built on tokio and axum, with an Inertia + React frontend. It uses the framework's own tools: Redis (Pub/Sub, Streams, Lua), tower-compatible middleware, tracing with OpenTelemetry export, and Postgres models for persistence.
 
-In order to ensure that the Laravel community is welcoming to all, please review and abide by the [Code of Conduct](https://laravel.com/docs/contributions#code-of-conduct).
+Room sockets are hand-written axum WebSocket handlers inside the Laravel app. They don't use the framework's Reverb or broadcasting, because building fan-out, presence and reconnection across nodes is the point of the project.
 
-## Security Vulnerabilities
+## Development
 
-If you discover a security vulnerability within Laravel, please send an e-mail to Taylor Otwell via [taylor@laravel.com](mailto:taylor@laravel.com). All security vulnerabilities will be promptly addressed.
+- Tests: `cargo test`
+- Lint: `cargo clippy --all-targets`
+- Frontend typecheck: `npm run types:check`
+- Frontend build: `npm run build`
 
 ## License
 
-Laravel for Rust is open-sourced software licensed under the [MIT license](https://opensource.org/licenses/MIT).
+MIT. See [LICENSE.md](LICENSE.md).

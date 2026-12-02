@@ -6,10 +6,7 @@ fn database(env: &Env) -> Database {
     let mut database = Database::from_env(env);
 
     database
-        .add_connection(
-            "postgres",
-            ConnectionConfig::new("postgres://postgres@127.0.0.1/rooms"),
-        )
+        .add_connection("postgres", ConnectionConfig::new("postgres://postgres@127.0.0.1/rooms"))
         .apply_env(env);
 
     database

@@ -13,6 +13,7 @@ The whole app is a Laravel for Rust app. Use the framework's own APIs wherever t
 - **Redis:** use `laravel::redis` for commands, Pub/Sub, Lua scripts and pipelines; see the framework's `redis.md`. Don't add fred or redis-rs.
 - **WebSockets:** write the room socket as a plain axum `WebSocketUpgrade` handler. Laravel handlers accept any axum extractor, and the framework re-exports `axum`. That needs axum's `ws` feature, added in `Cargo.toml`.
 - **Reverb and broadcasting:** don't use these for room traffic. Reverb is a dev-only Pusher server that already handles fan-out, presence and reconnection, which are the things these milestones are meant to build by hand.
+- **Test databases:** tests must not create copies of databases, so `src/testing.rs` deliberately leaves out `refresh_database()`. This overrides the testing skill's advice to keep it. Rooms persists nothing to Postgres (ADR 0001), so tests don't need a database.
 - **Middleware, tracing, persistence:** tower layers work as Laravel middleware. Use the framework's tracing (OpenTelemetry export) and its Postgres models for anything persisted.
 
 ## Plan Mode

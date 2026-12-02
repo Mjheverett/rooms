@@ -21,7 +21,7 @@ jobs:
                 image: postgres:18-alpine
                 env:
                     POSTGRES_PASSWORD: password
-                    POSTGRES_DB: laravel
+                    POSTGRES_DB: rooms
                 ports:
                     - 5432:5432
                 options: >-
@@ -34,7 +34,7 @@ jobs:
             CARGO_INCREMENTAL: 0
             # Override .cargo/config.toml's shared local build-dir for rust-cache...
             CARGO_BUILD_BUILD_DIR: '{workspace-root}/target'
-            DATABASE_URL: postgres://postgres:password@127.0.0.1:5432/laravel
+            DATABASE_URL: postgres://postgres:password@127.0.0.1:5432/rooms
         steps:
             - uses: actions/checkout@v7
 

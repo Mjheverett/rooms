@@ -1,9 +1,11 @@
 use laravel::foundation::ApplicationBuilder;
 use laravel::{Application, inertia, model};
 
+use crate::config::rooms::RoomSettings;
 use crate::http::middleware::{HandleInertiaRequests, example_middleware};
 use crate::models::User;
 use crate::routes;
+use crate::services::rooms::Rooms;
 
 pub fn configure() -> ApplicationBuilder {
     Application::configure()
@@ -18,6 +20,9 @@ pub fn configure() -> ApplicationBuilder {
                 .api(routes::api::routes)
                 .channels(routes::channels::routes)
                 .health("/up");
+        })
+        .with_services(|app| {
+            app.singleton(async |app| Ok(Rooms::new(app.config().section::<RoomSettings>().capacity)));
         })
         .with_middleware(|middleware, _| {
             middleware.web(|web| {

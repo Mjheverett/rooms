@@ -5,6 +5,10 @@ local now = now_ms()
 for _, overdue in ipairs(redis.call('ZRANGEBYSCORE', open_rooms(), '-inf', now)) do
     close(overdue)
 end
+local current = redis.call('GET', place_of(guest))
+if current then
+    end_connection(guest, current)
+end
 leave(guest)
 
 local room = nil

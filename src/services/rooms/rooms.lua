@@ -22,6 +22,19 @@ local function connection_of(guest)
     return prefix .. 'guest:' .. guest .. ':connection'
 end
 
+local function events_of(room)
+    return prefix .. 'room:' .. room .. ':events'
+end
+
+-- Whichever node holds the Guest's current connection to the Room ends it when it hears this.
+local function end_connection(guest, room)
+    local connection = redis.call('GET', connection_of(guest))
+    if connection then
+        local ended = cjson.encode({ type = 'ended', guest = guest, connection = connection })
+        redis.call('PUBLISH', events_of(room), ended)
+    end
+end
+
 -- Only the first call for a Room removes it from the open set, so a Room closes exactly once.
 local function close(room)
     if redis.call('ZREM', open_rooms(), room) == 0 then

@@ -66,6 +66,32 @@ async fn joining_again_through_another_node_leaves_the_current_room() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn joining_again_through_another_node_ends_the_previous_connection() {
+    let cluster = Cluster::start(3).await;
+    let ana = cluster.node(0).guest("Ana").await;
+    let mut first = ana.join().await;
+
+    let mut second = ana.via(cluster.node(1)).join().await;
+
+    first.expect_closed().await;
+    second.send("moved over").await;
+    second.expect_message("Ana", "moved over").await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_second_tab_through_another_node_takes_over_the_member() {
+    let cluster = Cluster::start(3).await;
+    let ana = cluster.node(0).guest("Ana").await;
+    let mut first = ana.join().await;
+
+    let mut second = ana.via(cluster.node(2)).open(&first.room).await;
+
+    first.expect_closed().await;
+    second.send("other tab").await;
+    second.expect_message("Ana", "other tab").await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_room_closes_for_members_on_every_node_when_its_lifetime_runs_out() {
     let cluster = Cluster::start_with(3, &[("ROOM_LIFETIME", "1")]).await;
     let mut ana = cluster.node(0).guest("Ana").await.join().await;

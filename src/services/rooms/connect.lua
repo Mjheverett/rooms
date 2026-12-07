@@ -9,6 +9,7 @@ if not left or left == 0 then
     return nil
 end
 
+end_connection(guest, room)
 redis.call('SET', connection_of(guest), connection)
 keep_until_room_closes(connection_of(guest), room)
 

@@ -28,7 +28,7 @@ pub async fn show(
     Ok(Response::from_http(upgrade.on_upgrade(move |socket| {
         context.scope(async move {
             let (mut outgoing, mut incoming) = socket.split();
-            relay(&mut outgoing, &mut incoming, &guest, &mut connection).await;
+            relay(&mut outgoing, &mut incoming, &rooms, &mut connection).await;
             // Leave before the socket drops, so a client that sees the close finds its place already free...
             if let Err(error) = rooms.leave(&connection).await {
                 tracing::warn!(%room, %error, "Couldn't free a place in Redis");
@@ -41,7 +41,7 @@ pub async fn show(
 async fn relay(
     outgoing: &mut SplitSink<WebSocket, Message>,
     incoming: &mut SplitStream<WebSocket>,
-    guest: &Guest,
+    rooms: &Rooms,
     connection: &mut Connection,
 ) {
     loop {
@@ -65,8 +65,10 @@ async fn relay(
             _ = &mut connection.ended => return,
             message = incoming.next() => match message {
                 Some(Ok(Message::Text(text))) => {
-                    if let Ok(ClientFrame::Message { body }) = serde_json::from_str(&text) {
-                        connection.frames.send(ServerFrame::Message { from: guest.clone(), body }).ok();
+                    if let Ok(ClientFrame::Message { body }) = serde_json::from_str(&text)
+                        && let Err(error) = rooms.send(connection, body).await
+                    {
+                        tracing::warn!(room = %connection.room, %error, "Couldn't publish a Message");
                     }
                 }
                 Some(Ok(Message::Close(_)) | Err(_)) | None => return,

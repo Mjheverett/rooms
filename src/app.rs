@@ -24,6 +24,12 @@ pub fn configure() -> ApplicationBuilder {
         .with_services(|app| {
             app.singleton(async |app| Ok(Rooms::new(app.config().section::<RoomSettings>())));
         })
+        // Every node sweeps from the start, so a crashed node's Members are found even by idle nodes...
+        .booted(async |app| {
+            app.resolve::<Rooms>().await?.sweep();
+
+            Ok(())
+        })
         .with_middleware(|middleware, _| {
             middleware.web(|web| {
                 web.append(inertia::middleware(HandleInertiaRequests))

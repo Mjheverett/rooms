@@ -16,7 +16,12 @@ pub async fn show(Params(room): Params<Ulid>, session: Session, rooms: Inject<Ro
 
     Ok(inertia::render(
         "Rooms/Show",
-        props! { room, guest, lifetime_left => lifetime_left.as_secs() },
+        props! {
+            room,
+            guest,
+            lifetime_left => lifetime_left.as_secs(),
+            grace_period => rooms.grace_period().as_secs(),
+        },
     )
     .into_response())
 }

@@ -25,6 +25,8 @@ const CONNECT: &str = script!("connect.lua");
 const LEAVE: &str = script!("leave.lua");
 const CLOSE: &str = script!("close.lua");
 const HEARTBEAT: &str = script!("heartbeat.lua");
+const LOSE: &str = script!("lose.lua");
+const SWEEP: &str = script!("sweep.lua");
 
 /// Rooms and places live in Redis; each node keeps only its own sockets, timers and fan-out.
 pub struct Rooms {
@@ -38,6 +40,7 @@ pub struct Rooms {
 struct RoomKeys {
     prefix: String,
     presence_ttl: Duration,
+    grace_period: Duration,
 }
 
 #[derive(Default)]
@@ -56,7 +59,17 @@ struct NodeRoom {
 struct CurrentConnection {
     id: Ulid,
     room: Ulid,
-    _ends_when_dropped: oneshot::Sender<()>,
+    end: oneshot::Sender<EndReason>,
+}
+
+/// Why the server ended a connection that was still open.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EndReason {
+    /// A newer connection, or a Join, took over the Member, so the client mustn't Reconnect.
+    Replaced,
+    /// The Member's presence ran out while the socket was open, so the client should Reconnect.
+    Lost,
 }
 
 /// A Member's one live link to their Room. A newer connection, or Joining again, ends it.
@@ -65,9 +78,9 @@ pub struct Connection {
     guest: Guest,
     pub room: Ulid,
     /// Who was present when this connection opened; `presence` frames on `received` follow on from it.
-    pub present: Vec<Guest>,
+    pub present: Vec<PresentMember>,
     pub received: broadcast::Receiver<ServerFrame>,
-    pub ended: oneshot::Receiver<()>,
+    pub ended: oneshot::Receiver<EndReason>,
     node: Arc<Mutex<Node>>,
 }
 
@@ -82,9 +95,29 @@ pub enum ServerFrame {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "change", rename_all = "snake_case")]
 pub enum Presence {
-    Members { members: Vec<Guest> },
-    Joined { member: Guest },
-    Left { member: Guest },
+    Members {
+        members: Vec<PresentMember>,
+    },
+    Joined {
+        member: Guest,
+    },
+    Left {
+        member: Guest,
+    },
+    /// The Member's connection was lost; they keep their place for the grace period.
+    Reconnecting {
+        member: Guest,
+    },
+    Reconnected {
+        member: Guest,
+    },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PresentMember {
+    #[serde(flatten)]
+    pub guest: Guest,
+    pub reconnecting: bool,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -97,9 +130,16 @@ pub enum ClientFrame {
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 enum RoomEvent {
-    Message { from: Guest, body: String },
+    Message {
+        from: Guest,
+        body: String,
+    },
     Presence(Presence),
-    Ended { guest: Ulid, connection: Ulid },
+    Ended {
+        guest: Ulid,
+        connection: Ulid,
+        reason: EndReason,
+    },
 }
 
 impl Rooms {
@@ -111,9 +151,14 @@ impl Rooms {
             redis: Arc::new(RoomKeys {
                 prefix: settings.redis_prefix.clone(),
                 presence_ttl: *settings.presence_ttl,
+                grace_period: *settings.grace_period,
             }),
             node: Arc::default(),
         }
+    }
+
+    pub fn grace_period(&self) -> Duration {
+        self.redis.grace_period
     }
 
     pub async fn place(&self, guest: &Guest) -> laravel::Result<Ulid> {
@@ -176,13 +221,16 @@ impl Rooms {
             return Ok(None);
         };
         connection.present = present
-            .as_chunks::<2>()
+            .as_chunks::<3>()
             .0
             .iter()
-            .map(|[id, name]| {
-                Ok(Guest {
-                    id: id.parse()?,
-                    name: name.clone(),
+            .map(|[id, name, reconnecting]| {
+                Ok(PresentMember {
+                    guest: Guest {
+                        id: id.parse()?,
+                        name: name.clone(),
+                    },
+                    reconnecting: reconnecting == "1",
                 })
             })
             .collect::<laravel::Result<_>>()?;
@@ -192,7 +240,7 @@ impl Rooms {
             CurrentConnection {
                 id: connection.id,
                 room,
-                _ends_when_dropped: end,
+                end,
             },
         );
 
@@ -210,6 +258,38 @@ impl Rooms {
             .await?;
 
         Ok(())
+    }
+
+    /// The connection dropped without a clean close, so the Member keeps their place while they Reconnect.
+    pub async fn lose(&self, connection: &Connection) -> laravel::Result<()> {
+        let _held: i64 = self
+            .redis
+            .script(LOSE)?
+            .arg(connection.guest.id.to_string())
+            .arg(connection.room.to_string())
+            .arg(connection.id.to_string())
+            .arg(self.redis.grace_period.as_millis() as u64)
+            .await?;
+
+        Ok(())
+    }
+
+    /// Moves Members whose heartbeats stopped into their grace period, and makes those whose grace period
+    /// ended leave, every heartbeat for as long as the node runs. Every node sweeps, so a crashed node's
+    /// Members are found by the others.
+    pub fn sweep(&self) {
+        let redis = Arc::clone(&self.redis);
+        let mut sweeps = tokio::time::interval(self.heartbeat);
+        sweeps.set_missed_tick_behavior(MissedTickBehavior::Delay);
+
+        laravel::task::spawn(async move {
+            loop {
+                sweeps.tick().await;
+                if let Err(error) = redis.sweep().await {
+                    tracing::warn!(%error, "Couldn't sweep Rooms presence in Redis");
+                }
+            }
+        });
     }
 
     pub async fn leave(&self, connection: &Connection) -> laravel::Result<()> {
@@ -296,7 +376,9 @@ async fn relay(
                 Some(Ok(RoomEvent::Presence(presence))) => {
                     frames.send(ServerFrame::Presence(presence)).ok();
                 }
-                Some(Ok(RoomEvent::Ended { guest, connection })) => node.lock().unwrap().end(guest, connection),
+                Some(Ok(RoomEvent::Ended { guest, connection, reason })) => {
+                    node.lock().unwrap().end(guest, connection, reason);
+                }
                 Some(Err(error)) => tracing::warn!(%room, %error, "Ignored an unreadable Room event"),
                 None => {
                     tracing::error!(%room, "Lost the Room's Redis subscription, so its Members here are disconnected");
@@ -320,6 +402,12 @@ impl RoomKeys {
 
     async fn close(&self, room: Ulid) -> laravel::Result<()> {
         let _closed_here: i64 = self.script(CLOSE)?.arg(room.to_string()).await?;
+
+        Ok(())
+    }
+
+    async fn sweep(&self) -> laravel::Result<()> {
+        let _: i64 = self.script(SWEEP)?.arg(self.grace_period.as_millis() as u64).await?;
 
         Ok(())
     }
@@ -353,14 +441,22 @@ impl Node {
     }
 
     /// Ends the Guest's connection only while it's still the one named, never a newer one.
-    fn end(&mut self, guest: Ulid, connection: Ulid) {
+    fn end(&mut self, guest: Ulid, connection: Ulid, reason: EndReason) {
+        if let Some(current) = self.forget_connection(guest, connection) {
+            current.end.send(reason).ok();
+        }
+    }
+
+    fn forget_connection(&mut self, guest: Ulid, connection: Ulid) -> Option<CurrentConnection> {
         if self
             .connections_by_guest
             .get(&guest)
             .is_some_and(|current| current.id == connection)
         {
-            self.connections_by_guest.remove(&guest);
+            return self.connections_by_guest.remove(&guest);
         }
+
+        None
     }
 
     /// Members hear `room_closed` before the Room stops fanning out here...
@@ -371,7 +467,7 @@ impl Node {
     }
 
     fn forget(&mut self, connection: &Connection) {
-        self.end(connection.guest.id, connection.id);
+        self.forget_connection(connection.guest.id, connection.id);
 
         let Some(node_room) = self.rooms.get_mut(&connection.room) else {
             return;

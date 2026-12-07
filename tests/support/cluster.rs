@@ -1,4 +1,5 @@
 use std::net::SocketAddr;
+use std::process::Stdio;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -6,6 +7,7 @@ use futures_util::{SinkExt, StreamExt};
 use reqwest::cookie::{CookieStore, Jar};
 use serde_json::{Value, json};
 use tokio::net::{TcpListener, TcpStream};
+use tokio::process::{Child, Command};
 use tokio::task::JoinHandle;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::{Error, Message as Frame};
@@ -21,7 +23,13 @@ pub struct Cluster {
 
 pub struct Node {
     address: SocketAddr,
-    server: JoinHandle<()>,
+    server: Server,
+}
+
+enum Server {
+    Task(JoinHandle<()>),
+    /// A node in a process of its own, so a test can kill it outright, as a crash would.
+    Process(Child),
 }
 
 pub struct Guest {
@@ -58,15 +66,44 @@ impl Cluster {
         Self { nodes: started }
     }
 
+    /// Starts every node as a process of its own, running the app's binary, so nodes can be killed.
+    pub async fn start_processes(nodes: usize, envs: &[(&str, &str)]) -> Self {
+        let prefix = format!("test:{}:", laravel::str::ulid());
+        let mut shared = vec![
+            ("ROOMS_REDIS_PREFIX", prefix.as_str()),
+            ("APP_KEY", APP_KEY),
+            ("SESSION_DRIVER", "cookie"),
+        ];
+        shared.extend_from_slice(envs);
+
+        let mut started = Vec::with_capacity(nodes);
+        for _ in 0..nodes {
+            started.push(Node::spawn(&shared).await);
+        }
+
+        Self { nodes: started }
+    }
+
     pub fn node(&self, index: usize) -> &Node {
         &self.nodes[index]
+    }
+
+    /// Kills a process node with SIGKILL: no clean closes, no goodbyes, and its heartbeats just stop.
+    pub fn kill(&mut self, index: usize) {
+        let Server::Process(child) = &mut self.nodes[index].server else {
+            panic!("only nodes started with `start_processes` can be killed");
+        };
+        child.start_kill().expect("the node is killed");
     }
 }
 
 impl Drop for Cluster {
     fn drop(&mut self) {
-        for node in &self.nodes {
-            node.server.abort();
+        for node in &mut self.nodes {
+            match &mut node.server {
+                Server::Task(server) => server.abort(),
+                Server::Process(child) => drop(child.start_kill()),
+            }
         }
     }
 }
@@ -88,7 +125,43 @@ impl Node {
             axum::serve(listener, router).await.unwrap();
         });
 
-        Self { address, server }
+        Self {
+            address,
+            server: Server::Task(server),
+        }
+    }
+
+    async fn spawn(envs: &[(&str, &str)]) -> Self {
+        let address = TcpListener::bind("127.0.0.1:0").await.unwrap().local_addr().unwrap();
+        let child = Command::new(env!("CARGO_BIN_EXE_rooms"))
+            .arg("serve")
+            .current_dir(env!("CARGO_MANIFEST_DIR"))
+            .envs(app::testing::ENVS)
+            .envs(envs.iter().copied())
+            .env("SERVER_HOST", "127.0.0.1")
+            .env("SERVER_PORT", address.port().to_string())
+            .env("APP_URL", format!("http://{address}"))
+            .stdout(Stdio::null())
+            .kill_on_drop(true)
+            .spawn()
+            .expect("the node's process starts");
+
+        let up = format!("http://{address}/up");
+        let started = tokio::time::timeout(Duration::from_secs(30), async {
+            while !reqwest::get(&up)
+                .await
+                .is_ok_and(|response| response.status().is_success())
+            {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        })
+        .await;
+        assert!(started.is_ok(), "the node at {address} didn't come up");
+
+        Self {
+            address,
+            server: Server::Process(child),
+        }
     }
 
     pub async fn guest(&self, name: &str) -> Guest {
@@ -240,7 +313,13 @@ impl Member {
             .as_array()
             .unwrap_or_else(|| panic!("no members in {frame}"))
             .iter()
-            .map(|member| member["name"].as_str().unwrap().to_owned())
+            .map(|member| {
+                let name = member["name"].as_str().unwrap();
+                match member["reconnecting"].as_bool() {
+                    Some(true) => format!("{name} (reconnecting)"),
+                    _ => name.to_owned(),
+                }
+            })
             .collect();
         names.sort();
 
@@ -308,6 +387,36 @@ impl Member {
         })
         .await
         .expect("the server closes the socket")
+    }
+
+    /// Waits for the server to close the socket, returning the close code it gave.
+    pub async fn expect_close_code(&mut self) -> u16 {
+        tokio::time::timeout(WAIT, async {
+            while let Some(Ok(frame)) = self.socket.next().await {
+                if let Frame::Close(close) = frame {
+                    return close.map_or(1005, |close| close.code.into());
+                }
+            }
+            panic!("the socket ended without a close frame");
+        })
+        .await
+        .expect("the server closes the socket")
+    }
+
+    /// Waits for the socket to break, as it does when the node holding it dies.
+    pub async fn expect_broken(&mut self) {
+        tokio::time::timeout(WAIT, async {
+            while let Some(Ok(frame)) = self.socket.next().await {
+                assert!(!matches!(frame, Frame::Close(_)), "the socket closed cleanly");
+            }
+        })
+        .await
+        .expect("the socket breaks");
+    }
+
+    /// Drops the connection without a close frame, as a lost network or a crashed browser does.
+    pub async fn lose_connection(self) {
+        drop(self.socket);
     }
 
     /// Closes the socket and waits for the server to finish with it.

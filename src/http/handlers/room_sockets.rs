@@ -1,4 +1,4 @@
-use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
+use axum::extract::ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade};
 use futures_util::stream::{SplitSink, SplitStream};
 use futures_util::{SinkExt, StreamExt};
 use laravel::context::Context;
@@ -6,8 +6,12 @@ use laravel::prelude::*;
 use laravel::str::Ulid;
 use tokio::sync::broadcast::error::RecvError;
 
-use crate::services::rooms::{ClientFrame, Connection, Presence, Rooms, ServerFrame};
+use crate::services::rooms::{ClientFrame, Connection, EndReason, Presence, Rooms, ServerFrame};
 use crate::support::guest::Guest;
+
+/// Close codes the client acts on. Anything else that isn't a clean close means it should Reconnect.
+const RECONNECT: u16 = 4000;
+const REPLACED: u16 = 4001;
 
 pub async fn show(
     Params(room): Params<Ulid>,
@@ -28,14 +32,36 @@ pub async fn show(
     Ok(Response::from_http(upgrade.on_upgrade(move |socket| {
         context.scope(async move {
             let (mut outgoing, mut incoming) = socket.split();
-            relay(&mut outgoing, &mut incoming, &rooms, &mut connection).await;
-            // Leave before the socket drops, so a client that sees the close finds its place already free...
-            if let Err(error) = rooms.leave(&connection).await {
-                tracing::warn!(%room, %error, "Couldn't free a place in Redis");
+            let ending = relay(&mut outgoing, &mut incoming, &rooms, &mut connection).await;
+
+            // Update Redis before the socket closes, so a client that sees the close finds it done...
+            let updated = match ending {
+                Ending::Left => rooms.leave(&connection).await,
+                Ending::Lost => rooms.lose(&connection).await,
+                Ending::RoomClosed | Ending::Ended(_) => Ok(()),
+            };
+            if let Err(error) = updated {
+                tracing::warn!(%room, %error, "Couldn't update the Member's place in Redis");
             }
-            outgoing.send(Message::Close(None)).await.ok();
+
+            let close = match ending {
+                Ending::Left | Ending::RoomClosed => None,
+                Ending::Ended(EndReason::Replaced) => Some(close_frame(REPLACED, "replaced")),
+                Ending::Lost | Ending::Ended(EndReason::Lost) => Some(close_frame(RECONNECT, "reconnect")),
+            };
+            outgoing.send(Message::Close(close)).await.ok();
         })
     })))
+}
+
+enum Ending {
+    /// The client closed the socket cleanly, such as by navigating away, so the Member leaves.
+    Left,
+    /// The connection broke, or this node can no longer serve the Room, so the Member keeps their place.
+    Lost,
+    RoomClosed,
+    /// Redis ended the connection; it has already updated the Member's place.
+    Ended(EndReason),
 }
 
 async fn relay(
@@ -43,13 +69,13 @@ async fn relay(
     incoming: &mut SplitStream<WebSocket>,
     rooms: &Rooms,
     connection: &mut Connection,
-) {
+) -> Ending {
     let members = std::mem::take(&mut connection.present);
     if send(outgoing, &ServerFrame::Presence(Presence::Members { members }))
         .await
         .is_err()
     {
-        return;
+        return Ending::Lost;
     }
 
     loop {
@@ -59,17 +85,18 @@ async fn relay(
             frame = connection.received.recv() => match frame {
                 Ok(frame) => {
                     if send(outgoing, &frame).await.is_err() {
-                        return;
+                        return Ending::Lost;
                     }
                     if matches!(frame, ServerFrame::RoomClosed) {
-                        return;
+                        return Ending::RoomClosed;
                     }
                 }
                 // Slow Members miss Messages until backpressure (milestone 5) decides a policy...
                 Err(RecvError::Lagged(_)) => {}
-                Err(RecvError::Closed) => return,
+                // This node lost the Room's subscription; another node may still serve it.
+                Err(RecvError::Closed) => return Ending::Lost,
             },
-            _ = &mut connection.ended => return,
+            reason = &mut connection.ended => return reason.map_or(Ending::Lost, Ending::Ended),
             message = incoming.next() => match message {
                 Some(Ok(Message::Text(text))) => {
                     if let Ok(ClientFrame::Message { body }) = serde_json::from_str(&text)
@@ -78,10 +105,18 @@ async fn relay(
                         tracing::warn!(room = %connection.room, %error, "Couldn't publish a Message");
                     }
                 }
-                Some(Ok(Message::Close(_)) | Err(_)) | None => return,
+                Some(Ok(Message::Close(_))) => return Ending::Left,
+                Some(Err(_)) | None => return Ending::Lost,
                 Some(Ok(_)) => {}
             },
         }
+    }
+}
+
+fn close_frame(code: u16, reason: &'static str) -> CloseFrame {
+    CloseFrame {
+        code,
+        reason: reason.into(),
     }
 }
 

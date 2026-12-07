@@ -7,7 +7,7 @@ for _, overdue in ipairs(redis.call('ZRANGEBYSCORE', open_rooms(), '-inf', now))
 end
 local current = redis.call('GET', place_of(guest))
 if current then
-    end_connection(guest, current)
+    end_connection(guest, current, 'replaced')
 end
 leave(guest)
 

@@ -7,10 +7,12 @@ interface Props {
     room: string;
     guest: Guest;
     lifetime_left: number;
+    grace_period: number;
 }
 
-export default function Show({ room, guest, lifetime_left }: Props) {
-    const socket = roomSocket(room);
+export default function Show({ room, guest, lifetime_left, grace_period }: Props) {
+    // Kept for the page's life, so a closed socket's last update can't build and connect a new one...
+    const [socket] = useState(() => roomSocket(room, grace_period * 1000));
     const { status, messages, members } = useSyncExternalStore(socket.subscribe, socket.snapshot, socket.snapshot);
     const [draft, setDraft] = useState('');
     const secondsLeft = useCountdown(lifetime_left);
@@ -52,6 +54,7 @@ export default function Show({ room, guest, lifetime_left }: Props) {
                         <li key={member.id} className="rounded-full bg-[#1b1b18]/5 px-3 py-1">
                             {member.name}
                             {member.id === guest.id && <span className="text-[#706f6c]"> (you)</span>}
+                            {member.reconnecting && <span className="text-[#706f6c]"> · reconnecting</span>}
                         </li>
                     ))}
                 </ul>
@@ -65,9 +68,10 @@ export default function Show({ room, guest, lifetime_left }: Props) {
                     ))}
                 </ol>
 
-                {status === 'closed' ? (
+                {status === 'closed' || status === 'replaced' ? (
                     <Link href="/" className="text-sm underline">
-                        You've left this room. Join again
+                        {status === 'replaced' ? 'This room is open in another tab.' : "You've left this room."} Join
+                        again
                     </Link>
                 ) : (
                     <form onSubmit={send} className="flex gap-2">

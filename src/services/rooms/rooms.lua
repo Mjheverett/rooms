@@ -31,16 +31,44 @@ local function presence_of(guest)
     return prefix .. 'guest:' .. guest .. ':presence'
 end
 
+-- Connected Guests, scored by when their presence runs out unless a heartbeat arrives first.
+local function heartbeat_deadlines()
+    return prefix .. 'heartbeat_deadlines'
+end
+
+-- Reconnecting Guests, scored by when their grace period ends.
+local function grace_deadlines()
+    return prefix .. 'grace_deadlines'
+end
+
 local function publish(room, event)
     redis.call('PUBLISH', events_of(room), cjson.encode(event))
 end
 
--- Whichever node holds the Guest's current connection to the Room ends it when it hears this.
-local function end_connection(guest, room)
+-- Whichever node holds the Guest's current connection to the Room ends it when it hears this. `replaced`
+-- tells the client not to reconnect, since a newer connection or another Room has taken over.
+local function end_connection(guest, room, reason)
     local connection = redis.call('GET', presence_of(guest))
     if connection then
-        publish(room, { type = 'ended', guest = guest, connection = connection })
+        publish(room, { type = 'ended', guest = guest, connection = connection, reason = reason })
     end
+end
+
+local function forget_deadlines(guest)
+    redis.call('ZREM', heartbeat_deadlines(), guest)
+    redis.call('ZREM', grace_deadlines(), guest)
+end
+
+local function member(room, guest)
+    return { id = guest, name = redis.call('HGET', names_of(room), guest) }
+end
+
+-- The place stays held and counts towards Capacity until the Guest Reconnects or the grace period ends.
+local function start_grace(guest, room, grace_period)
+    redis.call('DEL', presence_of(guest))
+    redis.call('ZREM', heartbeat_deadlines(), guest)
+    redis.call('ZADD', grace_deadlines(), now_ms() + grace_period, guest)
+    publish(room, { type = 'presence', change = 'reconnecting', member = member(room, guest) })
 end
 
 -- Only the first call for a Room removes it from the open set, so a Room closes exactly once.
@@ -50,6 +78,7 @@ local function close(room)
     end
     for _, guest in ipairs(redis.call('SMEMBERS', members_of(room))) do
         redis.call('DEL', place_of(guest), presence_of(guest))
+        forget_deadlines(guest)
     end
     redis.call('DEL', members_of(room), names_of(room))
     return 1
@@ -62,6 +91,7 @@ local function leave(guest)
     end
     local name = redis.call('HGET', names_of(room), guest)
     redis.call('DEL', place_of(guest), presence_of(guest))
+    forget_deadlines(guest)
     redis.call('HDEL', names_of(room), guest)
     redis.call('SREM', members_of(room), guest)
     if name then
@@ -76,14 +106,16 @@ local function holds_place(guest, room)
     return redis.call('GET', place_of(guest)) == room
 end
 
--- Members whose presence is alive, as alternating ids and display names.
+-- Members who are connected or reconnecting, as triples of id, display name and whether they're reconnecting.
 local function present_members(room)
     local present = {}
     for _, guest in ipairs(redis.call('SMEMBERS', members_of(room))) do
         local name = redis.call('HGET', names_of(room), guest)
-        if name and redis.call('EXISTS', presence_of(guest)) == 1 then
+        local reconnecting = redis.call('ZSCORE', grace_deadlines(), guest) ~= false
+        if name and (reconnecting or redis.call('EXISTS', presence_of(guest)) == 1) then
             table.insert(present, guest)
             table.insert(present, name)
+            table.insert(present, reconnecting and '1' or '0')
         end
     end
     return present

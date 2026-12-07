@@ -12,6 +12,9 @@ pub struct RoomSettings {
     pub presence_ttl: ExactDuration,
     #[env("ROOM_HEARTBEAT", seconds, default = 5)]
     pub heartbeat: ExactDuration,
+    /// How long a Member whose connection was lost keeps their place while they Reconnect.
+    #[env("ROOM_GRACE_PERIOD", seconds, default = 15)]
+    pub grace_period: ExactDuration,
     #[env("ROOMS_REDIS_PREFIX", default = "rooms:")]
     pub redis_prefix: String,
 }

@@ -6,7 +6,7 @@ use laravel::prelude::*;
 use laravel::str::Ulid;
 use tokio::sync::broadcast::error::RecvError;
 
-use crate::services::rooms::{ClientFrame, Connection, Rooms, ServerFrame};
+use crate::services::rooms::{ClientFrame, Connection, Presence, Rooms, ServerFrame};
 use crate::support::guest::Guest;
 
 pub async fn show(
@@ -44,14 +44,21 @@ async fn relay(
     rooms: &Rooms,
     connection: &mut Connection,
 ) {
+    let members = std::mem::take(&mut connection.present);
+    if send(outgoing, &ServerFrame::Presence(Presence::Members { members }))
+        .await
+        .is_err()
+    {
+        return;
+    }
+
     loop {
         tokio::select! {
             // Room frames first, so `room_closed` is delivered before the ended signal from closing...
             biased;
             frame = connection.received.recv() => match frame {
                 Ok(frame) => {
-                    let text = serde_json::to_string(&frame).expect("frames serialize");
-                    if outgoing.send(Message::text(text)).await.is_err() {
+                    if send(outgoing, &frame).await.is_err() {
                         return;
                     }
                     if matches!(frame, ServerFrame::RoomClosed) {
@@ -76,4 +83,10 @@ async fn relay(
             },
         }
     }
+}
+
+async fn send(outgoing: &mut SplitSink<WebSocket, Message>, frame: &ServerFrame) -> Result<(), axum::Error> {
+    let text = serde_json::to_string(frame).expect("frames serialize");
+
+    outgoing.send(Message::text(text)).await
 }

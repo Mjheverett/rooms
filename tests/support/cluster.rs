@@ -233,9 +233,61 @@ impl Member {
         assert_eq!(frame["body"], body, "unexpected body in {frame}");
     }
 
+    /// The display names in the presence list this Member was given when their socket opened.
+    pub async fn expect_members(&mut self) -> Vec<String> {
+        let frame = self.expect_presence("members").await;
+        let mut names: Vec<String> = frame["members"]
+            .as_array()
+            .unwrap_or_else(|| panic!("no members in {frame}"))
+            .iter()
+            .map(|member| member["name"].as_str().unwrap().to_owned())
+            .collect();
+        names.sort();
+
+        names
+    }
+
+    /// Waits for a `presence` frame with the given change about the named Member, skipping others.
+    pub async fn expect_presence_of(&mut self, change: &str, name: &str) {
+        loop {
+            let frame = self.expect_presence(change).await;
+            if frame["member"]["name"] == name {
+                return;
+            }
+        }
+    }
+
+    async fn expect_presence(&mut self, change: &str) -> Value {
+        loop {
+            let frame = self.expect("presence").await;
+            if frame["change"] == change {
+                return frame;
+            }
+        }
+    }
+
     pub async fn expect_no_message(&mut self) {
-        let next = tokio::time::timeout(Duration::from_millis(300), self.socket.next()).await;
-        assert!(next.is_err(), "expected silence, got {next:?}");
+        self.expect_none("message").await;
+    }
+
+    /// Asserts no frame of the given type arrives for a short while, skipping frames of other types.
+    pub async fn expect_none(&mut self, kind: &str) {
+        let arrived = tokio::time::timeout(Duration::from_millis(300), async {
+            loop {
+                match self.socket.next().await {
+                    Some(Ok(Frame::Text(text))) => {
+                        let frame: Value = serde_json::from_str(&text).expect("frames are JSON");
+                        if frame["type"] == kind {
+                            return frame;
+                        }
+                    }
+                    Some(Ok(_)) => {}
+                    other => panic!("the socket ended while expecting no `{kind}`: {other:?}"),
+                }
+            }
+        })
+        .await;
+        assert!(arrived.is_err(), "expected no `{kind}`, got {arrived:?}");
     }
 
     /// Waits for the server to close the socket, returning the types of the frames that came first.

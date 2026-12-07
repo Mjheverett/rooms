@@ -8,13 +8,19 @@ export interface Message {
     body: string;
 }
 
-export type ServerFrame = ({ type: 'message' } & Message) | { type: 'room_closed' };
+export type Presence =
+    | { change: 'members'; members: Guest[] }
+    | { change: 'joined'; member: Guest }
+    | { change: 'left'; member: Guest };
+
+export type ServerFrame = ({ type: 'message' } & Message) | ({ type: 'presence' } & Presence) | { type: 'room_closed' };
 
 export type Status = 'connecting' | 'open' | 'closed' | 'room_closed';
 
 export interface RoomState {
     status: Status;
     messages: Message[];
+    members: Guest[];
 }
 
 /**
@@ -23,7 +29,7 @@ export interface RoomState {
  */
 export class RoomSocket {
     private socket: WebSocket | null = null;
-    private state: RoomState = { status: 'connecting', messages: [] };
+    private state: RoomState = { status: 'connecting', messages: [], members: [] };
     private listeners = new Set<() => void>();
     private holders = 0;
 
@@ -45,7 +51,7 @@ export class RoomSocket {
     private connect(): void {
         if (this.socket) return;
 
-        this.state = { status: 'connecting', messages: [] };
+        this.state = { status: 'connecting', messages: [], members: [] };
 
         const scheme = location.protocol === 'https:' ? 'wss' : 'ws';
         const socket = new WebSocket(`${scheme}://${location.host}/rooms/${this.room}/socket`);
@@ -77,6 +83,8 @@ export class RoomSocket {
     private receive(frame: ServerFrame): void {
         if (frame.type === 'message') {
             this.update({ messages: [...this.state.messages, { from: frame.from, body: frame.body }] });
+        } else if (frame.type === 'presence') {
+            this.update({ members: present(this.state.members, frame) });
         } else if (frame.type === 'room_closed') {
             this.update({ status: 'room_closed' });
         }
@@ -85,6 +93,18 @@ export class RoomSocket {
     private update(changes: Partial<RoomState>): void {
         this.state = { ...this.state, ...changes };
         this.listeners.forEach((listener) => listener());
+    }
+}
+
+/** Updates are keyed by Guest id, so one that repeats what the snapshot already showed changes nothing. */
+function present(members: Guest[], presence: Presence): Guest[] {
+    switch (presence.change) {
+        case 'members':
+            return presence.members;
+        case 'joined':
+            return [...members.filter((member) => member.id !== presence.member.id), presence.member];
+        case 'left':
+            return members.filter((member) => member.id !== presence.member.id);
     }
 }
 

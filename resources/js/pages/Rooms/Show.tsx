@@ -11,7 +11,7 @@ interface Props {
 
 export default function Show({ room, guest, lifetime_left }: Props) {
     const socket = roomSocket(room);
-    const { status, messages } = useSyncExternalStore(socket.subscribe, socket.snapshot, socket.snapshot);
+    const { status, messages, members } = useSyncExternalStore(socket.subscribe, socket.snapshot, socket.snapshot);
     const [draft, setDraft] = useState('');
     const secondsLeft = useCountdown(lifetime_left);
 
@@ -46,6 +46,15 @@ export default function Show({ room, guest, lifetime_left }: Props) {
                         {guest.name} · {status} · {formatSeconds(secondsLeft)} left
                     </span>
                 </header>
+
+                <ul aria-label="Members" className="flex flex-wrap gap-2 text-sm">
+                    {members.map((member) => (
+                        <li key={member.id} className="rounded-full bg-[#1b1b18]/5 px-3 py-1">
+                            {member.name}
+                            {member.id === guest.id && <span className="text-[#706f6c]"> (you)</span>}
+                        </li>
+                    ))}
+                </ul>
 
                 <ol className="flex min-h-64 flex-col gap-2 rounded-md border border-[#1b1b18]/10 p-4">
                     {messages.map((message, index) => (

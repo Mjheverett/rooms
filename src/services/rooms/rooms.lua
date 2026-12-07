@@ -14,24 +14,32 @@ local function members_of(room)
     return prefix .. 'room:' .. room .. ':members'
 end
 
-local function place_of(guest)
-    return prefix .. 'guest:' .. guest
-end
-
-local function connection_of(guest)
-    return prefix .. 'guest:' .. guest .. ':connection'
+local function names_of(room)
+    return prefix .. 'room:' .. room .. ':names'
 end
 
 local function events_of(room)
     return prefix .. 'room:' .. room .. ':events'
 end
 
+local function place_of(guest)
+    return prefix .. 'guest:' .. guest
+end
+
+-- Holds the Guest's current connection, and is their presence: it expires unless heartbeats keep it alive.
+local function presence_of(guest)
+    return prefix .. 'guest:' .. guest .. ':presence'
+end
+
+local function publish(room, event)
+    redis.call('PUBLISH', events_of(room), cjson.encode(event))
+end
+
 -- Whichever node holds the Guest's current connection to the Room ends it when it hears this.
 local function end_connection(guest, room)
-    local connection = redis.call('GET', connection_of(guest))
+    local connection = redis.call('GET', presence_of(guest))
     if connection then
-        local ended = cjson.encode({ type = 'ended', guest = guest, connection = connection })
-        redis.call('PUBLISH', events_of(room), ended)
+        publish(room, { type = 'ended', guest = guest, connection = connection })
     end
 end
 
@@ -41,9 +49,9 @@ local function close(room)
         return 0
     end
     for _, guest in ipairs(redis.call('SMEMBERS', members_of(room))) do
-        redis.call('DEL', place_of(guest), connection_of(guest))
+        redis.call('DEL', place_of(guest), presence_of(guest))
     end
-    redis.call('DEL', members_of(room))
+    redis.call('DEL', members_of(room), names_of(room))
     return 1
 end
 
@@ -52,8 +60,13 @@ local function leave(guest)
     if not room then
         return
     end
-    redis.call('DEL', place_of(guest), connection_of(guest))
+    local name = redis.call('HGET', names_of(room), guest)
+    redis.call('DEL', place_of(guest), presence_of(guest))
+    redis.call('HDEL', names_of(room), guest)
     redis.call('SREM', members_of(room), guest)
+    if name then
+        publish(room, { type = 'presence', change = 'left', member = { id = guest, name = name } })
+    end
     if redis.call('SCARD', members_of(room)) == 0 then
         close(room)
     end
@@ -61,6 +74,19 @@ end
 
 local function holds_place(guest, room)
     return redis.call('GET', place_of(guest)) == room
+end
+
+-- Members whose presence is alive, as alternating ids and display names.
+local function present_members(room)
+    local present = {}
+    for _, guest in ipairs(redis.call('SMEMBERS', members_of(room))) do
+        local name = redis.call('HGET', names_of(room), guest)
+        if name and redis.call('EXISTS', presence_of(guest)) == 1 then
+            table.insert(present, guest)
+            table.insert(present, name)
+        end
+    end
+    return present
 end
 
 local function lifetime_left(room)
